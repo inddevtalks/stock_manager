@@ -1,13 +1,45 @@
 const TOKEN_KEY = "sm_token";
 const API_BASE = import.meta.env.VITE_API_URL || "";
 
+// Hold this tab's token in memory. Reading localStorage on every request let
+// a login in another tab silently swap the identity of an open tab: the UI
+// still showed the cached admin user while the API received a staff token,
+// which produced "Only admins can approve" errors for a signed-in admin.
+// sessionStorage is per-tab, so prefer it when restoring a session.
+function readStoredToken() {
+  try {
+    const perTab = sessionStorage.getItem(TOKEN_KEY);
+    if (perTab) return perTab;
+  } catch {
+    // storage unavailable
+  }
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+let activeToken = readStoredToken();
+
 export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
+  return activeToken;
 }
 
 export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  activeToken = token || null;
+  try {
+    if (token) {
+      sessionStorage.setItem(TOKEN_KEY, token);
+      // Keep the legacy location in sync for older tabs.
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      sessionStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // The in-memory token still works for this tab.
+  }
 }
 
 function failWith(response, data, auth) {
