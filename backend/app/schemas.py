@@ -164,9 +164,17 @@ class StationeryBulkIn(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class StationeryOutIn(BaseModel):
+class StockOutLineIn(BaseModel):
     stationery_id: int
     quantity: float = Field(gt=0)
+
+
+class StationeryOutIn(BaseModel):
+    # Multi-item requests use `items`. The single-item fields stay for
+    # backwards compatibility with older clients.
+    items: list[StockOutLineIn] = Field(default_factory=list)
+    stationery_id: int | None = None
+    quantity: float | None = None
     member_id: int | None = None
     taken_by: str | None = Field(default=None, max_length=160)
     department: str | None = Field(default=None, max_length=120)

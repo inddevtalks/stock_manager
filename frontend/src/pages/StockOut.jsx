@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -49,21 +49,56 @@ function formatDate(value) {
   return dateTime(value);
 }
 
-const EMPTY_FORM = {
-  stationery_id: "",
-  quantity: "",
-  member_id: null,
-  taken_by: "",
-  department: "",
-  purpose: "",
-  note: "",
-  taken_at: nowLocal(),
-};
+function emptyForm() {
+  return {
+    lines: [],
+    member_id: null,
+    taken_by: "",
+    department: "",
+    purpose: "",
+    note: "",
+    taken_at: nowLocal(),
+  };
+}
 
 function StatusBadge({ status }) {
   const s = status || "pending";
-  const cls = s === "approved" ? "badge-brand" : s === "rejected" ? "badge-danger" : "badge-low";
+  const cls = s === "approved" ? "badge-brand" : s === "rejected" ? "badge-out" : "badge-pending";
   return <span className={`badge ${cls} no-dot`}>{s}</span>;
+}
+
+function groupRecords(records) {
+  const map = new Map();
+  records.forEach((row) => {
+    const key = row.batch_id || `single-${row.id}`;
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        key,
+        id: row.id,
+        batch_id: row.batch_id,
+        status: row.status || "pending",
+        member_id: row.member_id,
+        member_name: row.member_name,
+        taken_by: row.taken_by,
+        department: row.department,
+        purpose: row.purpose,
+        note: row.note,
+        taken_at: row.taken_at,
+        created_by: row.created_by,
+        approved_at: row.approved_at,
+        approved_by: row.approved_by,
+        lines: [],
+      };
+      map.set(key, group);
+    }
+    group.lines.push(row);
+  });
+  return [...map.values()];
+}
+
+function groupTotal(group) {
+  return group.lines.reduce((total, line) => total + Number(line.quantity || 0), 0);
 }
 
 export default function StockOut() {
@@ -78,15 +113,12 @@ export default function StockOut() {
   const [defaulted, setDefaulted] = useState(false);
   const [sort, setSort] = useState("newest");
   const [modal, setModal] = useState(null);
-  const [form, setForm] = useState(EMPTY_FORM);
+  const [form, setForm] = useState(() => emptyForm());
   const [itemSearch, setItemSearch] = useState("");
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
   const [undoTarget, setUndoTarget] = useState(null);
-  const [memberModal, setMemberModal] = useState(false);
-  const [memberForm, setMemberForm] = useState({ name: "", department: "", email: "", phone: "", notes: "" });
-  const [memberError, setMemberError] = useState("");
-  const [memberBusy, setMemberBusy] = useState(false);
+  const itemSearchRef = useRef(null);
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(searchInput.trim()), 300);
@@ -104,16 +136,20 @@ export default function StockOut() {
   }, [search, memberFilter, itemFilter, statusFilter, sort]);
 
   const { data, loading, error, reload } = useFetch(() => api.stockOut(query), [query]);
-  const { data: membersData, reload: reloadMembers } = useFetch(() => api.members(""), []);
+  const { data: membersData } = useFetch(() => api.members(""), []);
+  // Always keep an accurate pending count, independent of the active tab.
+  const { data: pendingData, reload: reloadPending } = useFetch(
+    () => api.stockOut("?status=pending"),
+    []
+  );
   const members = membersData || [];
 
   const records = data?.records || [];
-  const itemOptions = Array.from(
-    new Map(records.map((r) => [r.stationery_id, r.item_name])).entries()
-  );
-  const memberOptions = members || [];
   const summary = data?.summary || {
     records: 0,
+    requests: 0,
+    pending_requests: 0,
+    approved_requests: 0,
     approved_records: 0,
     pending_records: 0,
     units_out: 0,
@@ -125,16 +161,27 @@ export default function StockOut() {
   };
   const items = data?.items || [];
 
+  const itemOptions = useMemo(
+    () => Array.from(new Map(records.map((r) => [r.stationery_id, r.item_name])).entries()),
+    [records]
+  );
+  const groups = useMemo(() => groupRecords(records), [records]);
+  const pendingRequests =
+    pendingData?.summary?.pending_requests ??
+    summary.pending_requests ??
+    summary.pending_records ??
+    0;
+
   useEffect(() => {
-    if (!defaulted && isAdmin && (summary.pending_records || 0) > 0) {
+    if (!defaulted && isAdmin && pendingRequests > 0) {
       setStatusFilter("pending");
       setDefaulted(true);
     }
-  }, [summary.pending_records, isAdmin, defaulted]);
+  }, [pendingRequests, isAdmin, defaulted]);
 
-  const selectedItem = useMemo(
-    () => items.find((item) => String(item.id) === String(form.stationery_id)) || null,
-    [items, form.stationery_id]
+  const selectedLineIds = useMemo(
+    () => new Set(form.lines.map((line) => String(line.stationery_id))),
+    [form.lines]
   );
   const filteredItems = useMemo(() => {
     const term = itemSearch.trim().toLowerCase();
@@ -147,7 +194,7 @@ export default function StockOut() {
   }, [items, itemSearch]);
 
   function openCreate() {
-    setForm({ ...EMPTY_FORM, taken_at: nowLocal() });
+    setForm(emptyForm());
     setItemSearch("");
     setFormError("");
     setModal({ type: "create" });
@@ -157,92 +204,106 @@ export default function StockOut() {
     setForm((current) => ({ ...current, [field]: value }));
   }
 
+  function addLine(item) {
+    setForm((current) => {
+      if (current.lines.some((line) => String(line.stationery_id) === String(item.id))) {
+        return current;
+      }
+      return {
+        ...current,
+        lines: [...current.lines, { stationery_id: item.id, quantity: "1" }],
+      };
+    });
+    setFormError("");
+    setItemSearch("");
+    requestAnimationFrame(() => itemSearchRef.current?.focus());
+  }
+
+  function updateLine(index, value) {
+    setForm((current) => ({
+      ...current,
+      lines: current.lines.map((line, i) => (i === index ? { ...line, quantity: value } : line)),
+    }));
+  }
+
+  function removeLine(index) {
+    setForm((current) => ({
+      ...current,
+      lines: current.lines.filter((_, i) => i !== index),
+    }));
+  }
+
+  function focusItemSearch() {
+    itemSearchRef.current?.focus();
+    itemSearchRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   async function submitForm(event) {
     event.preventDefault();
     setFormError("");
-    if (!form.stationery_id) {
-      setFormError("Pick the item being taken out.");
+    if (!form.lines.length) {
+      setFormError("Add at least one item to this request.");
       return;
     }
     if (!form.member_id && !form.taken_by.trim()) {
       setFormError("Choose a member or type a name.");
       return;
     }
-    const quantity = form.quantity === "" ? 0 : Number(form.quantity);
-    if (!Number.isFinite(quantity) || quantity <= 0) {
-      setFormError("Quantity must be greater than zero.");
-      return;
-    }
-    if (selectedItem && quantity > selectedItem.available) {
-      setFormError(`Only ${selectedItem.available} available in Stock In.`);
-      return;
-    }
     if (!form.taken_by.trim()) {
       setFormError("Tell us who is taking the stock.");
       return;
     }
+
+    const payloadLines = [];
+    for (const line of form.lines) {
+      const item = items.find((entry) => String(entry.id) === String(line.stationery_id));
+      const quantity = line.quantity === "" ? 0 : Number(line.quantity);
+      if (!item) {
+        setFormError("Pick a valid item for every line.");
+        return;
+      }
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        setFormError(`Quantity for ${item.name} must be greater than zero.`);
+        return;
+      }
+      if (quantity > Number(item.available)) {
+        setFormError(`Only ${item.available} of ${item.name} available in Stock In.`);
+        return;
+      }
+      payloadLines.push({ stationery_id: Number(line.stationery_id), quantity });
+    }
+
     setBusy(true);
+    let takenAt = null;
+    if (form.taken_at) {
+      const parsed = new Date(form.taken_at);
+      if (!Number.isNaN(parsed.getTime())) takenAt = parsed.toISOString();
+    }
     try {
       await api.createStockOut({
-        stationery_id: Number(form.stationery_id),
-        quantity,
+        items: payloadLines,
         member_id: form.member_id,
         taken_by: form.taken_by.trim() || null,
         department: form.department.trim() || null,
         purpose: form.purpose.trim() || null,
         note: form.note.trim() || null,
-        taken_at: form.taken_at || null,
+        taken_at: takenAt,
       });
+      const count = payloadLines.length;
       toast.success(
         isAdmin ? "Stock taken out" : "Request sent",
         isAdmin
-          ? `${quantity} × ${selectedItem?.name} recorded.`
-          : `${quantity} × ${selectedItem?.name} is awaiting admin approval.`
+          ? `${count} item${count === 1 ? "" : "s"} recorded.`
+          : `${count} item${count === 1 ? "" : "s"} sent for admin approval.`
       );
       setModal(null);
       window.dispatchEvent(new Event("sm:refresh"));
       reload();
+      reloadPending();
     } catch (err) {
       setFormError(err.message);
     } finally {
       setBusy(false);
-    }
-  }
-
-  async function submitMember(event) {
-    event.preventDefault();
-    setMemberError("");
-    if (!memberForm.name.trim()) {
-      setMemberError("Member name is required.");
-      return;
-    }
-    setMemberBusy(true);
-    try {
-      const created = await api.createMember({
-        name: memberForm.name.trim(),
-        department: memberForm.department.trim() || null,
-        email: memberForm.email.trim() || null,
-        phone: memberForm.phone.trim() || null,
-        notes: memberForm.notes.trim() || null,
-      });
-      toast.success("Member added", `${created.name} can now take stock out.`);
-      setMemberForm({ name: "", department: "", email: "", phone: "", notes: "" });
-      reloadMembers();
-    } catch (err) {
-      setMemberError(err.message);
-    } finally {
-      setMemberBusy(false);
-    }
-  }
-
-  async function removeMember(member) {
-    if (!window.confirm(`Remove member "${member.name}"?`)) return;
-    try {
-      await api.deleteMember(member.id);
-      toast.success("Member removed", `${member.name} was removed.`);
-      reloadMembers();
-    } catch (err) {
-      toast.error("Could not remove member", err.message);
     }
   }
 
@@ -251,10 +312,16 @@ export default function StockOut() {
     setBusy(true);
     try {
       await api.deleteStockOut(undoTarget.id);
-      toast.success("Stock restored", `${undoTarget.quantity} × ${undoTarget.item_name} added back to Stock In.`);
+      toast.success(
+        "Request removed",
+        undoTarget.status === "approved"
+          ? `${undoTarget.lines.length} item${undoTarget.lines.length === 1 ? "" : "s"} restored to Stock In.`
+          : "The request was cancelled."
+      );
       setUndoTarget(null);
       window.dispatchEvent(new Event("sm:refresh"));
       reload();
+      reloadPending();
     } catch (err) {
       toast.error("Could not undo", err.message);
       setUndoTarget(null);
@@ -263,13 +330,17 @@ export default function StockOut() {
     }
   }
 
-  async function handleApprove(record) {
+  async function handleApprove(group) {
     setBusy(true);
     try {
-      await api.approveStockOut(record.id);
-      toast.success("Approved", `Stock taken out for ${record.item_name}.`);
+      await api.approveStockOut(group.id);
+      toast.success(
+        "Approved",
+        `${group.lines.length} item${group.lines.length === 1 ? "" : "s"} taken out for ${group.taken_by}.`
+      );
       window.dispatchEvent(new Event("sm:refresh"));
       reload();
+      reloadPending();
     } catch (err) {
       toast.error("Could not approve", err.message);
     } finally {
@@ -277,14 +348,20 @@ export default function StockOut() {
     }
   }
 
-  async function handleReject(record) {
-    if (!window.confirm(`Reject this request for ${record.quantity} x ${record.item_name}?`)) return;
+  async function handleReject(group) {
+    if (
+      !window.confirm(
+        `Reject this request (${group.lines.length} item${group.lines.length === 1 ? "" : "s"}) for ${group.taken_by}?`
+      )
+    )
+      return;
     setBusy(true);
     try {
-      await api.rejectStockOut(record.id);
+      await api.rejectStockOut(group.id);
       toast.success("Rejected", "The request was rejected.");
       window.dispatchEvent(new Event("sm:refresh"));
       reload();
+      reloadPending();
     } catch (err) {
       toast.error("Could not reject", err.message);
     } finally {
@@ -293,30 +370,39 @@ export default function StockOut() {
   }
 
   function exportCsv() {
-    if (!records.length) {
+    if (!groups.length) {
       toast.info("Nothing to export", "Record a stock-out first.");
       return;
     }
     const header = [
+      "Request",
       "Item",
       "Category",
       "Quantity",
+      "Status",
       "Taken by",
       "Department",
       "Purpose",
       "Date",
       "Remaining in stock",
     ];
-    const rows = records.map((row) => [
-      row.item_name,
-      row.item_category,
-      row.quantity,
-      row.taken_by,
-      row.department || "",
-      row.purpose || "",
-      row.taken_at || "",
-      row.remaining,
-    ]);
+    const rows = [];
+    groups.forEach((group) => {
+      group.lines.forEach((line) => {
+        rows.push([
+          group.key,
+          line.item_name,
+          line.item_category,
+          line.quantity,
+          group.status,
+          group.taken_by,
+          group.department || "",
+          group.purpose || "",
+          group.taken_at || "",
+          line.remaining,
+        ]);
+      });
+    });
     const csv = [header, ...rows].map((row) => row.map(csvEscape).join(",")).join("\r\n");
     const blob = new Blob([`\uFEFF${csv}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
@@ -325,7 +411,7 @@ export default function StockOut() {
     link.download = `stock-out-${new Date().toISOString().slice(0, 10)}.csv`;
     link.click();
     URL.revokeObjectURL(url);
-    toast.success("Export ready", `${records.length} rows exported to CSV.`);
+    toast.success("Export ready", `${groups.length} requests exported to CSV.`);
   }
 
   return (
@@ -337,7 +423,8 @@ export default function StockOut() {
           </span>
           <h1 className="page-title">Stock Out</h1>
           <p className="page-sub">
-            Take stationery out of the cupboard — Stock In balances update automatically.
+            Take stationery out of the cupboard — add every item to one request and Stock In
+            balances update automatically.
           </p>
         </div>
         <div className="head-actions">
@@ -352,7 +439,7 @@ export default function StockOut() {
         </div>
       </div>
 
-      {isAdmin && (summary.pending_records || 0) > 0 && (
+      {isAdmin && pendingRequests > 0 && (
         <div
           className="card"
           style={{
@@ -367,11 +454,9 @@ export default function StockOut() {
             </span>
             <div style={{ flex: 1, minWidth: 200 }}>
               <strong style={{ display: "block", fontSize: 14 }}>
-                {summary.pending_records} pending stock-out request{summary.pending_records === 1 ? "" : "s"} awaiting approval
+                {pendingRequests} pending stock-out request{pendingRequests === 1 ? "" : "s"} awaiting approval
               </strong>
-              <span className="muted small">
-                Review and approve or reject them below.
-              </span>
+              <span className="muted small">Review and approve or reject them below.</span>
             </div>
             <button className="btn btn-primary btn-sm" onClick={() => setStatusFilter("pending")}>
               View requests
@@ -386,8 +471,8 @@ export default function StockOut() {
             <PackageMinus size={17} />
           </span>
           <div>
-            <strong>{num(summary.records)}</strong>
-            <span>Stock-out records</span>
+            <strong>{num(summary.requests ?? groups.length)}</strong>
+            <span>Requests</span>
           </div>
         </div>
         <div className="mini-stat">
@@ -422,7 +507,7 @@ export default function StockOut() {
             <AlertTriangle size={17} />
           </span>
           <div>
-            <strong>{num(summary.pending_records || 0)}</strong>
+            <strong>{num(pendingRequests)}</strong>
             <span>Pending requests</span>
           </div>
         </div>
@@ -430,7 +515,7 @@ export default function StockOut() {
 
       <div className="tabs" role="tablist" style={{ marginBottom: 14 }}>
         {[
-          { value: "all", label: "All records" },
+          { value: "all", label: "All requests" },
           { value: "pending", label: "Pending requests" },
           { value: "approved", label: "Approved" },
           { value: "rejected", label: "Rejected" },
@@ -441,8 +526,8 @@ export default function StockOut() {
             onClick={() => setStatusFilter(tab.value)}
           >
             {tab.label}
-            {tab.value === "pending" && (summary.pending_records || 0) > 0 && (
-              <span className="tab-count">{summary.pending_records}</span>
+            {tab.value === "pending" && pendingRequests > 0 && (
+              <span className="tab-count">{pendingRequests}</span>
             )}
           </button>
         ))}
@@ -469,7 +554,7 @@ export default function StockOut() {
           </select>
           <select className="select" value={memberFilter} onChange={(event) => setMemberFilter(event.target.value)}>
             <option value="all">All members</option>
-            {memberOptions.map((m) => (
+            {members.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.name}
               </option>
@@ -485,17 +570,19 @@ export default function StockOut() {
           <button className="btn btn-outline btn-sm" onClick={exportCsv}>
             <Download size={14} /> Export
           </button>
-          <span className="toolbar-count">{records.length} rows</span>
+          <span className="toolbar-count">
+            {groups.length} request{groups.length === 1 ? "" : "s"}
+          </span>
         </div>
 
         {loading ? (
           <LoadingRows rows={6} />
         ) : error ? (
           <ErrorState message={error} onRetry={reload} />
-        ) : records.length === 0 ? (
+        ) : groups.length === 0 ? (
           <EmptyState
             icon={<PackageMinus size={22} />}
-            title={search ? "No matching records" : "Nothing taken out yet"}
+            title={search ? "No matching requests" : "Nothing taken out yet"}
             message={
               search
                 ? "Try a different search."
@@ -515,56 +602,64 @@ export default function StockOut() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Item</th>
-                    <th>Quantity</th>
+                    <th>Items</th>
+                    <th className="num">Qty</th>
                     <th>Status</th>
                     <th>Taken by</th>
                     <th>Department</th>
                     <th>Purpose</th>
                     <th>Date</th>
-                    <th className="num">Remaining</th>
                     <th className="actions">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {records.map((row) => (
-                    <tr key={row.id}>
+                  {groups.map((group) => (
+                    <tr key={group.key}>
                       <td>
-                        <div className="cell-item">
-                          <span className="item-glyph">{initials(row.item_name)}</span>
-                          <div style={{ minWidth: 0 }}>
-                            <strong>{row.item_name}</strong>
-                            <span className="muted small">{row.item_category}</span>
-                          </div>
+                        <div className="req-items">
+                          {group.lines.map((line) => (
+                            <span className="req-chip" key={line.id}>
+                              <span className="req-chip-name">{line.item_name}</span>
+                              <span className="req-chip-qty">×{num(line.quantity)}</span>
+                            </span>
+                          ))}
                         </div>
                       </td>
-                      <td className="num strong">{num(row.quantity)}</td>
+                      <td className="num strong">{num(groupTotal(group))}</td>
                       <td>
-                        <StatusBadge status={row.status} />
+                        <StatusBadge status={group.status} />
                       </td>
                       <td>
-                        <strong>{row.taken_by}</strong>
+                        <strong>{group.taken_by}</strong>
                       </td>
-                      <td className="muted small">{row.department || "—"}</td>
-                      <td className="muted small">{row.purpose || "—"}</td>
-                      <td className="muted small">{formatDate(row.taken_at)}</td>
-                      <td className="num">{num(row.remaining)}</td>
+                      <td className="muted small">{group.department || "—"}</td>
+                      <td className="muted small">{group.purpose || "—"}</td>
+                      <td className="muted small">{formatDate(group.taken_at)}</td>
                       <td className="actions">
-                        {isAdmin && row.status === "pending" && (
+                        {isAdmin && group.status === "pending" && (
                           <>
-                            <button className="btn-icon" title="Approve" onClick={() => handleApprove(row)} style={{ color: "var(--success)" }}>
+                            <button
+                              className="btn-icon"
+                              title="Approve"
+                              onClick={() => handleApprove(group)}
+                              style={{ color: "var(--success)" }}
+                            >
                               <CheckCircle2 size={15} />
                             </button>
-                            <button className="btn-icon danger" title="Reject" onClick={() => handleReject(row)}>
+                            <button
+                              className="btn-icon danger"
+                              title="Reject"
+                              onClick={() => handleReject(group)}
+                            >
                               <XCircle size={15} />
                             </button>
                           </>
                         )}
-                        {(isAdmin || (row.status === "pending")) && (
+                        {(isAdmin || group.status === "pending") && (
                           <button
                             className="btn-icon"
                             title="Undo / cancel"
-                            onClick={() => setUndoTarget(row)}
+                            onClick={() => setUndoTarget(group)}
                           >
                             <Trash2 size={15} />
                           </button>
@@ -577,49 +672,71 @@ export default function StockOut() {
             </div>
 
             <div className="item-cards">
-              {records.map((row) => (
-                <div className="item-card" key={row.id}>
+              {groups.map((group) => (
+                <div className="item-card" key={group.key}>
                   <div className="item-card-top">
                     <div className="cell-item">
-                      <span className="item-glyph">{initials(row.item_name)}</span>
+                      <span className="item-glyph">{initials(group.taken_by)}</span>
                       <div style={{ minWidth: 0 }}>
-                        <strong>{row.item_name}</strong>
+                        <strong>{group.taken_by}</strong>
                         <span>
-                          {row.item_category} · {formatDate(row.taken_at)}
+                          {group.department || "No department"} · {formatDate(group.taken_at)}
                         </span>
                       </div>
                     </div>
-                    <span className={`badge ${row.status === "approved" ? "badge-brand" : row.status === "rejected" ? "badge-danger" : "badge-low"} no-dot`}>
-                      {row.status}
-                    </span>
+                    <StatusBadge status={group.status} />
                   </div>
-                  <div className="item-card-stats">
-                    <div>
-                      <span>Taken by</span>
-                      <strong>{row.taken_by}</strong>
-                    </div>
-                    <div>
-                      <span>Department</span>
-                      <strong>{row.department || "—"}</strong>
-                    </div>
-                    <div>
-                      <span>Remaining</span>
-                      <strong>{num(row.remaining)}</strong>
-                    </div>
+
+                  <div className="req-items">
+                    {group.lines.map((line) => (
+                      <span className="req-chip" key={line.id}>
+                        <span className="req-chip-name">{line.item_name}</span>
+                        <span className="req-chip-qty">×{num(line.quantity)}</span>
+                      </span>
+                    ))}
                   </div>
-                  {row.purpose && (
-                    <div className="muted small" style={{ marginBottom: 10 }}>
-                      {row.purpose}
+
+                  {group.purpose && (
+                    <div className="muted small" style={{ margin: "10px 0" }}>
+                      {group.purpose}
                     </div>
                   )}
+
+                  <div className="item-card-stats">
+                    <div>
+                      <span>Total qty</span>
+                      <strong>{num(groupTotal(group))}</strong>
+                    </div>
+                    <div>
+                      <span>Items</span>
+                      <strong>{group.lines.length}</strong>
+                    </div>
+                    <div>
+                      <span>Date</span>
+                      <strong>{formatDate(group.taken_at)}</strong>
+                    </div>
+                  </div>
+
                   <div className="item-card-actions">
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      style={{ color: "var(--danger)" }}
-                      onClick={() => setUndoTarget(row)}
-                    >
-                      <Trash2 size={14} /> Undo
-                    </button>
+                    {isAdmin && group.status === "pending" && (
+                      <>
+                        <button className="btn btn-primary btn-sm" onClick={() => handleApprove(group)}>
+                          <CheckCircle2 size={14} /> Approve
+                        </button>
+                        <button className="btn btn-ghost btn-sm" onClick={() => handleReject(group)}>
+                          <XCircle size={14} /> Reject
+                        </button>
+                      </>
+                    )}
+                    {(isAdmin || group.status === "pending") && (
+                      <button
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: "var(--danger)" }}
+                        onClick={() => setUndoTarget(group)}
+                      >
+                        <Trash2 size={14} /> Undo
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -632,7 +749,7 @@ export default function StockOut() {
         open={modal?.type === "create"}
         onClose={() => setModal(null)}
         title={isAdmin ? "Take stock out" : "Request stock"}
-        subtitle="Record stationery leaving the cupboard. Stock In balances update automatically."
+        subtitle="Fill the details once, then add every item you need. One approval covers the whole request."
         wide
         footer={
           <>
@@ -647,69 +764,110 @@ export default function StockOut() {
       >
         <form id="stockout-form" className="form-grid" onSubmit={submitForm}>
           <div className="field span-2">
-            <label>Search item *</label>
+            <label>
+              Items in this request *{" "}
+              <span className="muted small">
+                ({form.lines.length} item{form.lines.length === 1 ? "" : "s"} · {num(groupTotal({ lines: form.lines }))} units)
+              </span>
+            </label>
+            <div className="form-lines">
+              {form.lines.length === 0 ? (
+                <div className="form-lines-empty">
+                  No items yet — search below to add the first item.
+                </div>
+              ) : (
+                form.lines.map((line, index) => {
+                  const item = items.find((entry) => String(entry.id) === String(line.stationery_id));
+                  return (
+                    <div className="form-line" key={line.stationery_id}>
+                      <span className="item-glyph">{initials(item?.name || "")}</span>
+                      <div className="form-line-info">
+                        <strong>{item?.name || "Item"}</strong>
+                        <span>
+                          {item?.category || "General"} · {item?.available ?? "—"} available
+                        </span>
+                      </div>
+                      <input
+                        className="input form-line-qty"
+                        type="number"
+                        min="1"
+                        step="any"
+                        aria-label={`Quantity for ${item?.name || "item"}`}
+                        value={line.quantity}
+                        onChange={(event) => updateLine(index, event.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn-icon danger"
+                        title="Remove item"
+                        onClick={() => removeLine(index)}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <div className="form-lines-foot">
+              <span className="hint">
+                Add as many items as you need — they are sent as one request.
+              </span>
+              <button type="button" className="btn btn-outline btn-sm" onClick={focusItemSearch}>
+                <Plus size={14} /> Add another item
+              </button>
+            </div>
+          </div>
+
+          <div className="field span-2">
+            <label>Search item to add</label>
             <div className="item-picker">
               <div className="item-picker-search">
                 <Search size={15} />
                 <input
+                  ref={itemSearchRef}
                   className="input"
                   placeholder="Type to search stock-in items..."
                   value={itemSearch}
                   onChange={(event) => setItemSearch(event.target.value)}
-                  autoFocus
                 />
               </div>
               <div className="item-picker-list">
                 {filteredItems.length === 0 ? (
                   <div className="item-picker-empty">No matching items. Try a different search.</div>
                 ) : (
-                  filteredItems.map((item) => (
-                    <button
-                      type="button"
-                      key={item.id}
-                      className={`item-picker-row${String(form.stationery_id) === String(item.id) ? " selected" : ""}`}
-                      onClick={() => updateField("stationery_id", item.id)}
-                    >
-                      <span className="item-picker-glyph">{initials(item.name)}</span>
-                      <span className="item-picker-copy">
-                        <strong>{item.name}</strong>
-                        <em>{item.category}</em>
-                      </span>
-                      <span className="item-picker-qty">
-                        <strong>{item.available}</strong>
-                        <em>available</em>
-                      </span>
-                      {String(form.stationery_id) === String(item.id) && (
-                        <CheckCircle2 size={16} className="item-picker-check" />
-                      )}
-                    </button>
-                  ))
+                  filteredItems.map((item) => {
+                    const added = selectedLineIds.has(String(item.id));
+                    return (
+                      <button
+                        type="button"
+                        key={item.id}
+                        className={`item-picker-row${added ? " selected" : ""}`}
+                        onClick={() => addLine(item)}
+                        disabled={added}
+                      >
+                        <span className="item-picker-glyph">{initials(item.name)}</span>
+                        <span className="item-picker-copy">
+                          <strong>{item.name}</strong>
+                          <em>{item.category}</em>
+                        </span>
+                        <span className="item-picker-qty">
+                          <strong>{item.available}</strong>
+                          <em>available</em>
+                        </span>
+                        {added ? (
+                          <span className="req-added">Added</span>
+                        ) : (
+                          <Plus size={16} className="item-picker-check" />
+                        )}
+                      </button>
+                    );
+                  })
                 )}
               </div>
-              {selectedItem && (
-                <div className="item-picker-selected">
-                  <CheckCircle2 size={14} />
-                  <span>
-                    Selected: <strong>{selectedItem.name}</strong> ({selectedItem.available} available)
-                  </span>
-                </div>
-              )}
             </div>
           </div>
-          <div className="field">
-            <label htmlFor="so-qty">Quantity *</label>
-            <input
-              id="so-qty"
-              className="input"
-              type="number"
-              min="1"
-              step="any"
-              placeholder="1"
-              value={form.quantity}
-              onChange={(event) => updateField("quantity", event.target.value)}
-              required
-            />
-          </div>
+
           <div className="field">
             <label htmlFor="so-member">Member *</label>
             <select
@@ -726,11 +884,11 @@ export default function StockOut() {
               <option value="">Choose a member...</option>
               {members.map((m) => (
                 <option key={m.id} value={m.id}>
-                  {m.name}{m.department ? ` - ${m.department}` : ""}
+                  {m.name}
+                  {m.department ? ` - ${m.department}` : ""}
                 </option>
               ))}
             </select>
-
           </div>
           <div className="field">
             <label htmlFor="so-taken-by">Or type a name</label>
@@ -816,13 +974,15 @@ export default function StockOut() {
 
       <ConfirmDialog
         open={Boolean(undoTarget)}
-        title="Undo this stock-out?"
+        title={undoTarget?.status === "approved" ? "Undo this request?" : "Cancel this request?"}
         message={
           undoTarget
-            ? `${undoTarget.quantity} × ${undoTarget.item_name} will be added back to Stock In.`
+            ? undoTarget.status === "approved"
+              ? `${undoTarget.lines.length} item${undoTarget.lines.length === 1 ? "" : "s"} from this request will be added back to Stock In.`
+              : "The pending request will be removed. No stock has been deducted yet."
             : ""
         }
-        confirmLabel="Undo"
+        confirmLabel={undoTarget?.status === "approved" ? "Undo" : "Cancel request"}
         danger
         busy={busy}
         onClose={() => setUndoTarget(null)}

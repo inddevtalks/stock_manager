@@ -132,6 +132,7 @@ class StationeryOut(Base):
     __tablename__ = "stationery_out"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    batch_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     stationery_id: Mapped[int] = mapped_column(
         ForeignKey("stationery_items.id"), index=True
     )
@@ -148,16 +149,3 @@ class StationeryOut(Base):
     note: Mapped[str | None] = mapped_column(Text, default=None)
     taken_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     created_by: Mapped[str | None] = mapped_column(String(160), default=None)
-
-class Member(Base):
-    """A person who can take stock out of the cupboard."""
-
-    __tablename__ = "members"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String(160), index=True)
-    department: Mapped[str | None] = mapped_column(String(120), default=None)
-    email: Mapped[str | None] = mapped_column(String(180), default=None)
-    phone: Mapped[str | None] = mapped_column(String(40), default=None)
-    notes: Mapped[str | None] = mapped_column(Text, default=None)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

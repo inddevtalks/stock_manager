@@ -6,6 +6,7 @@ import {
   Boxes,
   ChevronDown,
   ClipboardList,
+  History as HistoryIcon,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -32,6 +33,7 @@ const ADMIN_NAV = [
       { to: "/stock-out", label: "Stock Out", icon: ArrowUpFromLine },
     ],
   },
+  { to: "/history", label: "History", icon: HistoryIcon },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -44,6 +46,7 @@ const TITLES = {
   "/inventory": ["Inventory", "Issue, track and receive items"],
   "/stock-in": ["Stock In", "Stationery received into inventory"],
   "/stock-out": ["Stock Out", "Stationery taken out of inventory"],
+  "/history": ["History", "Who took what, and when"],
   "/settings": ["Settings", "Workspace and account"],
 };
 
@@ -80,7 +83,10 @@ export default function Layout() {
       api
         .stockOut("?status=pending")
         .then((data) => {
-          if (active) setStockOutPending(data?.summary?.pending_records || 0);
+          if (active)
+            setStockOutPending(
+              data?.summary?.pending_requests ?? data?.summary?.pending_records ?? 0
+            );
         })
         .catch(() => {});
     };

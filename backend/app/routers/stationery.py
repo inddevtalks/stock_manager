@@ -4,6 +4,8 @@ import csv
 import io
 import json
 import re
+import uuid
+from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
@@ -196,6 +198,7 @@ def out_to_dict(
 ) -> dict:
     return {
         "id": record.id,
+        "batch_id": record.batch_id,
         "stationery_id": record.stationery_id,
         "member_id": record.member_id,
         "member_name": member.name if member else None,
@@ -260,8 +263,15 @@ def _summary(rows: list[StationeryItem]) -> dict:
 def _out_summary(records: list[StationeryOut], items: list[StationeryItem]) -> dict:
     approved = [r for r in records if (r.status or "pending") == "approved"]
     pending = [r for r in records if (r.status or "pending") == "pending"]
+
+    def request_keys(rows: list[StationeryOut]) -> set[str]:
+        return {(r.batch_id or f"single-{r.id}") for r in rows}
+
     return {
         "records": len(records),
+        "requests": len(request_keys(records)),
+        "pending_requests": len(request_keys(pending)),
+        "approved_requests": len(request_keys(approved)),
         "approved_records": len(approved),
         "pending_records": len(pending),
         "units_out": sum(float(record.quantity or 0) for record in approved),
@@ -574,12 +584,18 @@ def list_stock_out(
         stmt = stmt.order_by(StationeryOut.taken_at.desc(), StationeryOut.id.desc())
 
     rows = db.execute(stmt).all()
-    filtered_records = [r for r, _, _ in rows]
     items = list(db.scalars(select(StationeryItem)).all())
+
+    # Overview stats should reflect the whole register, not just the active
+    # tab/search filter, so the mini-stats stay meaningful on every tab.
+    summary_stmt = select(StationeryOut)
+    if getattr(user, "role", "admin") == "staff":
+        summary_stmt = summary_stmt.where(StationeryOut.created_by == user.name)
+    summary_records = list(db.scalars(summary_stmt).all())
 
     return {
         "records": [out_to_dict(record, item, member) for record, item, member in rows],
-        "summary": _out_summary(filtered_records, items),
+        "summary": _out_summary(summary_records, items),
         "items": [
             {
                 "id": item.id,
@@ -593,15 +609,57 @@ def list_stock_out(
     }
 
 
+def _lines_from_payload(payload: StationeryOutIn) -> dict[int, float]:
+    raw: list[tuple[int | None, float | None]] = []
+    if payload.items:
+        raw = [(line.stationery_id, line.quantity) for line in payload.items]
+    elif payload.stationery_id is not None:
+        raw = [(payload.stationery_id, payload.quantity)]
+
+    if not raw:
+        raise HTTPException(status_code=400, detail="Add at least one item to take out.")
+
+    merged: dict[int, float] = {}
+    for item_id, quantity in raw:
+        if item_id is None:
+            raise HTTPException(status_code=400, detail="Pick the item being taken out.")
+        qty = float(quantity or 0)
+        if qty <= 0:
+            raise HTTPException(status_code=400, detail="Quantity must be greater than zero.")
+        merged[int(item_id)] = merged.get(int(item_id), 0.0) + qty
+    return merged
+
+
+def _batch_records(db: Session, record: StationeryOut) -> list[StationeryOut]:
+    if not record.batch_id:
+        return [record]
+    return list(
+        db.scalars(
+            select(StationeryOut).where(StationeryOut.batch_id == record.batch_id)
+        ).all()
+    )
+
+
 @router.post("/out", status_code=201)
 def create_stock_out(
     payload: StationeryOutIn,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    item = db.get(StationeryItem, payload.stationery_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="Stationery item not found.")
+    wanted = _lines_from_payload(payload)
+
+    items_map: dict[int, StationeryItem] = {}
+    for stationery_id, quantity in wanted.items():
+        item = db.get(StationeryItem, stationery_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Stationery item not found.")
+        available = float(item.total_stock or 0)
+        if quantity > available:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Only {available:g} available in Stock In for {item.name}.",
+            )
+        items_map[stationery_id] = item
 
     member = None
     if payload.member_id is not None:
@@ -616,53 +674,49 @@ def create_stock_out(
             raise HTTPException(status_code=400, detail="Tell us who is taking the stock.")
         department = (payload.department or "").strip() or None
 
-    quantity = float(payload.quantity or 0)
-    if quantity <= 0:
-        raise HTTPException(status_code=400, detail="Quantity must be greater than zero.")
-    available = float(item.total_stock or 0)
-    if quantity > available:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Only {available:g} available in Stock In for {item.name}.",
-        )
-
     is_admin = getattr(user, "role", "staff") == "admin"
-    if is_admin:
-        # admins take stock out immediately
-        item.total_stock = available - quantity
+    batch_id = uuid.uuid4().hex
+    taken_at = parse_datetime(payload.taken_at) or utcnow()
+    purpose = (payload.purpose or "").strip()[:200] or None
+    note = (payload.note or "").strip() or None
+    now = utcnow()
+
+    records: list[StationeryOut] = []
+    for stationery_id, quantity in wanted.items():
+        item = items_map[stationery_id]
+        if is_admin:
+            # admins take stock out immediately
+            item.total_stock = float(item.total_stock or 0) - quantity
         record = StationeryOut(
-            stationery_id=item.id,
+            batch_id=batch_id,
+            stationery_id=stationery_id,
             member_id=member.id if member else None,
             quantity=quantity,
-            status="approved",
+            status="approved" if is_admin else "pending",
             taken_by=taken_by[:160],
             department=department[:120] if department else None,
-            purpose=(payload.purpose or "").strip()[:200] or None,
-            note=(payload.note or "").strip() or None,
-            taken_at=parse_datetime(payload.taken_at) or utcnow(),
-            approved_at=utcnow(),
-            approved_by=user.name,
+            purpose=purpose,
+            note=note,
+            taken_at=taken_at,
+            approved_at=now if is_admin else None,
+            approved_by=user.name if is_admin else None,
             created_by=user.name,
         )
-    else:
-        # staff submit a request; stock is not deducted yet
-        record = StationeryOut(
-            stationery_id=item.id,
-            member_id=member.id if member else None,
-            quantity=quantity,
-            status="pending",
-            taken_by=taken_by[:160],
-            department=department[:120] if department else None,
-            purpose=(payload.purpose or "").strip()[:200] or None,
-            note=(payload.note or "").strip() or None,
-            taken_at=parse_datetime(payload.taken_at) or utcnow(),
-            created_by=user.name,
-        )
-    db.add(record)
+        db.add(record)
+        records.append(record)
+
     db.commit()
-    db.refresh(record)
-    db.refresh(item)
-    return out_to_dict(record, item)
+    for record in records:
+        db.refresh(record)
+
+    payload_records = [
+        out_to_dict(record, items_map[record.stationery_id], member) for record in records
+    ]
+    return {
+        "batch_id": batch_id,
+        "records": payload_records,
+        "items": payload_records,
+    }
 
 
 @router.delete("/out/{record_id}")
@@ -674,17 +728,25 @@ def delete_stock_out(
     record = db.get(StationeryOut, record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Stock-out record not found.")
+    records = _batch_records(db, record)
     is_admin = getattr(user, "role", "admin") == "admin"
     if not is_admin:
-        if record.created_by != user.name or (record.status or "pending") != "pending":
-            raise HTTPException(status_code=403, detail="You can only cancel your own pending requests.")
-    item = db.get(StationeryItem, record.stationery_id)
-    restored = float(record.quantity or 0)
-    if (record.status or "pending") == "approved" and item is not None:
-        item.total_stock = float(item.total_stock or 0) + restored
-    db.delete(record)
+        for entry in records:
+            if entry.created_by != user.name or (entry.status or "pending") != "pending":
+                raise HTTPException(
+                    status_code=403,
+                    detail="You can only cancel your own pending requests.",
+                )
+
+    restored = 0.0
+    for entry in records:
+        item = db.get(StationeryItem, entry.stationery_id)
+        if (entry.status or "pending") == "approved" and item is not None:
+            item.total_stock = float(item.total_stock or 0) + float(entry.quantity or 0)
+            restored += float(entry.quantity or 0)
+        db.delete(entry)
     db.commit()
-    return {"ok": True, "restored": restored}
+    return {"ok": True, "restored": restored, "deleted": len(records)}
 
 
 @router.post("/out/{record_id}/approve")
@@ -698,27 +760,45 @@ def approve_stock_out(
     record = db.get(StationeryOut, record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Stock-out record not found.")
-    if (record.status or "pending") != "pending":
+    records = _batch_records(db, record)
+    pending = [entry for entry in records if (entry.status or "pending") == "pending"]
+    if not pending:
         raise HTTPException(status_code=400, detail="This request is not pending.")
-    item = db.get(StationeryItem, record.stationery_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="Stationery item not found.")
-    quantity = float(record.quantity or 0)
-    available = float(item.total_stock or 0)
-    if quantity > available:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Only {available:g} available in Stock In for {item.name}.",
-        )
-    item.total_stock = available - quantity
-    record.status = "approved"
-    record.approved_at = utcnow()
-    record.approved_by = user.name
+
+    totals: dict[int, float] = defaultdict(float)
+    for entry in pending:
+        totals[entry.stationery_id] += float(entry.quantity or 0)
+
+    items_map: dict[int, StationeryItem] = {}
+    for stationery_id, quantity in totals.items():
+        item = db.get(StationeryItem, stationery_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Stationery item not found.")
+        available = float(item.total_stock or 0)
+        if quantity > available:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Only {available:g} available in Stock In for {item.name}.",
+            )
+        items_map[stationery_id] = item
+
+    now = utcnow()
+    for stationery_id, quantity in totals.items():
+        item = items_map[stationery_id]
+        item.total_stock = float(item.total_stock or 0) - quantity
+    for entry in pending:
+        entry.status = "approved"
+        entry.approved_at = now
+        entry.approved_by = user.name
     db.commit()
-    db.refresh(record)
-    db.refresh(item)
-    member = db.get(User, record.member_id) if record.member_id else None
-    return out_to_dict(record, item, member)
+    for entry in records:
+        db.refresh(entry)
+
+    member = db.get(User, records[0].member_id) if records[0].member_id else None
+    payload_records = [
+        out_to_dict(entry, items_map.get(entry.stationery_id), member) for entry in records
+    ]
+    return {"batch_id": record.batch_id, "records": payload_records, "items": payload_records}
 
 
 @router.post("/out/{record_id}/reject")
@@ -732,14 +812,21 @@ def reject_stock_out(
     record = db.get(StationeryOut, record_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Stock-out record not found.")
-    if (record.status or "pending") != "pending":
+    records = _batch_records(db, record)
+    pending = [entry for entry in records if (entry.status or "pending") == "pending"]
+    if not pending:
         raise HTTPException(status_code=400, detail="This request is not pending.")
-    record.status = "rejected"
+    for entry in pending:
+        entry.status = "rejected"
     db.commit()
-    db.refresh(record)
-    item = db.get(StationeryItem, record.stationery_id)
-    member = db.get(User, record.member_id) if record.member_id else None
-    return out_to_dict(record, item, member)
+    for entry in records:
+        db.refresh(entry)
+    member = db.get(User, records[0].member_id) if records[0].member_id else None
+    payload_records = [
+        out_to_dict(entry, db.get(StationeryItem, entry.stationery_id), member)
+        for entry in records
+    ]
+    return {"batch_id": record.batch_id, "records": payload_records, "items": payload_records}
 
 
 @router.post("/bulk")

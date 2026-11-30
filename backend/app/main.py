@@ -29,10 +29,11 @@ def _migrate_schema():
             except Exception:
                 pass
         # Drop obsolete members table (members are now users).
+        # IMPORTANT: never touch stationery_out here — it holds real stock-out
+        # history and dropping it destroys records without restoring stock.
         if "members" in _tables:
             try:
                 with engine.connect() as _conn:
-                    _conn.execute(text("DROP TABLE IF EXISTS stationery_out"))
                     _conn.execute(text("DROP TABLE IF EXISTS members"))
                     _conn.commit()
             except Exception:

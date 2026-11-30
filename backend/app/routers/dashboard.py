@@ -61,13 +61,23 @@ def dashboard(db: Session = Depends(get_db), _: User = Depends(get_current_user)
 
     stationery_taken         = 0.0
     stationery_pending_units = 0.0
-    stationery_pending_count = 0
     for status, qty, cnt in stationery_agg:
         if status == "approved":
             stationery_taken = float(qty)
         elif status == "pending":
             stationery_pending_units = float(qty)
-            stationery_pending_count = int(cnt)
+
+    # Count distinct requests (multi-item requests share a batch_id) instead
+    # of counting individual rows.
+    stationery_pending_count = db.scalar(
+        select(
+            func.count(func.distinct(StationeryOut.batch_id))
+            + func.coalesce(
+                func.sum(case((StationeryOut.batch_id.is_(None), 1), else_=0)), 0
+            )
+        ).where(StationeryOut.status == "pending")
+    ) or 0
+    stationery_pending_count = int(stationery_pending_count)
 
     stationery_units = sum(float(i.total_stock or 0) for i in stationery_items)
 
