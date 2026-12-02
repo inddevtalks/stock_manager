@@ -142,6 +142,7 @@ export const api = {
 
   // stationery register
   stationery: (query = "") => request(`/api/stationery${query}`),
+  stationeryInHistory: (query = "") => request(`/api/stationery/in-history${query}`),
   createStationery: (payload) => request("/api/stationery", { method: "POST", body: payload }),
   updateStationery: (id, payload) => request(`/api/stationery/${id}`, { method: "PUT", body: payload }),
   deleteStationery: (id) => request(`/api/stationery/${id}`, { method: "DELETE" }),

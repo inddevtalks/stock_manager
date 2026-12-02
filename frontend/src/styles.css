@@ -3107,3 +3107,11 @@ button {
     width: 100%;
   }
 }
+
+/* stock-in quantity calculator hint */
+.calc-preview {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--brand-text);
+}

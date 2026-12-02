@@ -6,6 +6,7 @@ import {
   Boxes,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Download,
   FileSpreadsheet,
   Layers,
@@ -57,6 +58,63 @@ function todayISO() {
   const now = new Date();
   const offset = now.getTimezoneOffset();
   return new Date(now.getTime() - offset * 60000).toISOString().slice(0, 10);
+}
+
+function calculateStock(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  // Only numbers and basic arithmetic — no letters, brackets or quotes.
+  if (!/^[\d\s+\-*/().]+$/.test(text)) return null;
+  const tokens = text.match(/\d+(?:\.\d+)?|[+\-*/()]/g);
+  if (!tokens || tokens.join("") !== text.replace(/\s/g, "")) return null;
+  let pos = 0;
+  const peek = () => tokens[pos];
+
+  function primary() {
+    if (peek() === "(") {
+      pos += 1;
+      const value = sum();
+      if (peek() !== ")") throw new Error("Unbalanced brackets");
+      pos += 1;
+      return value;
+    }
+    const token = peek();
+    if (token && /^\d/.test(token)) {
+      pos += 1;
+      return Number(token);
+    }
+    throw new Error("Invalid number");
+  }
+
+  function product() {
+    let value = primary();
+    while (peek() === "*" || peek() === "/") {
+      const operator = tokens[pos];
+      pos += 1;
+      const right = primary();
+      value = operator === "*" ? value * right : value / right;
+    }
+    return value;
+  }
+
+  function sum() {
+    let value = product();
+    while (peek() === "+" || peek() === "-") {
+      const operator = tokens[pos];
+      pos += 1;
+      const right = product();
+      value = operator === "+" ? value + right : value - right;
+    }
+    return value;
+  }
+
+  try {
+    const result = sum();
+    if (pos !== tokens.length || !Number.isFinite(result) || result < 0) return null;
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 function formatDate(value) {
@@ -208,6 +266,67 @@ export default function StockIn() {
   const columns = data?.columns || [];
   const summary = data?.summary || { items: 0, units: 0, categories: 0, out_of_stock: 0, sources: {}, category_list: [] };
 
+  const [historyData, setHistoryData] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
+  const [historyItem, setHistoryItem] = useState("all");
+  const [historyRefresh, setHistoryRefresh] = useState(0);
+
+  useEffect(() => {
+    if (modal?.type !== "history") return undefined;
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError("");
+    const params = new URLSearchParams();
+    if (historySearch.trim()) params.set("search", historySearch.trim());
+    if (historyItem !== "all") params.set("stationery_id", historyItem);
+    api
+      .stationeryInHistory(`?${params.toString()}`)
+      .then((result) => {
+        if (active) setHistoryData(result);
+      })
+      .catch((err) => {
+        if (active) setHistoryError(err.message);
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [modal?.type, historySearch, historyItem, historyRefresh]);
+
+  function openHistory() {
+    setHistoryItem("all");
+    setHistorySearch("");
+    setHistoryData(null);
+    setModal({ type: "history" });
+  }
+
+  function exportHistory() {
+    const rows = historyData?.records || [];
+    if (!rows.length) {
+      toast.info("Nothing to export", "There are no stock-in entries to export yet.");
+      return;
+    }
+    downloadCsv(
+      `stock-in-history-${todayISO()}.csv`,
+      ["Date", "Item", "Quantity added", "Source", "Detail", "Referer", "Added by", "Logged at"],
+      rows.map((row) => [
+        row.entry_date || "",
+        row.item_name,
+        row.quantity,
+        SOURCE_META[row.source_type]?.label || "Other",
+        row.source_detail || "",
+        row.referer || "",
+        row.created_by || "",
+        row.created_at || "",
+      ])
+    );
+    toast.success("Export ready", `${rows.length} entries exported to CSV.`);
+  }
+
   function openCreate() {
     setForm({ ...EMPTY_FORM, entry_date: todayISO(), extra: {} });
     setFormError("");
@@ -245,9 +364,9 @@ export default function StockIn() {
       setFormError("Item name is required.");
       return;
     }
-    const stock = form.total_stock === "" ? 0 : Number(form.total_stock);
-    if (!Number.isFinite(stock) || stock < 0) {
-      setFormError("Total stock must be a number of 0 or more.");
+    const stock = form.total_stock === "" ? 0 : calculateStock(form.total_stock);
+    if (stock === null || stock < 0) {
+      setFormError("Total stock must be a number or a calculation like 10+5.");
       return;
     }
     if (form.source_type === "other" && !form.source_detail.trim()) {
@@ -268,8 +387,12 @@ export default function StockIn() {
     setBusy(true);
     try {
       if (modal.type === "create") {
-        await api.createStationery(payload);
-        toast.success("Stock in added", `${payload.name} is now in your register.`);
+        const saved = await api.createStationery(payload);
+        if (saved?.merged) {
+          toast.success("Stock added", `${payload.name} balance increased by ${num(saved.added)}.`);
+        } else {
+          toast.success("Stock in added", `${payload.name} is now in your register.`);
+        }
       } else {
         await api.updateStationery(modal.row.id, payload);
         toast.success("Entry updated", `${payload.name} has been saved.`);
@@ -554,6 +677,9 @@ export default function StockIn() {
           <Link to="/stock-out" className="btn btn-outline">
             <ArrowUpFromLine size={16} /> Stock out
           </Link>
+          <button className="btn btn-outline" onClick={openHistory}>
+            <Clock size={16} /> History
+          </button>
           <button className="btn btn-outline" onClick={() => setModal({ type: "columns" })}>
             <SlidersHorizontal size={16} /> Columns
           </button>
@@ -886,14 +1012,24 @@ export default function StockIn() {
             <input
               id="st-stock"
               className="input"
-              type="number"
-              min="0"
-              step="any"
-              placeholder="0"
+              type="text"
+              inputMode="decimal"
+              placeholder="e.g. 20 or 10+5"
               value={form.total_stock}
               onChange={(event) => updateField("total_stock", event.target.value)}
+              onBlur={() => {
+                const result = calculateStock(form.total_stock);
+                if (result !== null) updateField("total_stock", String(result));
+              }}
             />
-            <span className="hint">Zero means it shows as out of stock. Stock-out reduces this automatically.</span>
+            {/[+\-*/]/.test(form.total_stock) && (
+              <span className="calc-preview">
+                {calculateStock(form.total_stock) === null
+                  ? "Enter a valid calculation"
+                  : `= ${num(calculateStock(form.total_stock))}`}
+              </span>
+            )}
+            <span className="hint">You can type a calculation like 10+5. Stock-out reduces this automatically.</span>
           </div>
           <div className="field">
             <label htmlFor="st-source">Order / source</label>
@@ -971,6 +1107,100 @@ export default function StockIn() {
           </div>
           {formError && <div className="form-error span-2">{formError}</div>}
         </form>
+      </Modal>
+
+      <Modal
+        open={modal?.type === "history"}
+        onClose={() => setModal(null)}
+        title="Stock In history"
+        subtitle="Every stock addition with its entry date. Adding the same item again increases its balance."
+        wide
+        footer={
+          <>
+            <button className="btn btn-outline" onClick={exportHistory}>
+              <Download size={14} /> Export CSV
+            </button>
+            <button className="btn btn-outline" onClick={() => setModal(null)}>
+              Close
+            </button>
+          </>
+        }
+      >
+        <div className="toolbar" style={{ marginBottom: 12 }}>
+          <div className="search-box">
+            <Search size={16} />
+            <input
+              className="input"
+              placeholder="Search item, referer or note..."
+              value={historySearch}
+              onChange={(event) => setHistorySearch(event.target.value)}
+            />
+          </div>
+          <select className="select" value={historyItem} onChange={(event) => setHistoryItem(event.target.value)}>
+            <option value="all">All items</option>
+            {list.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.name}
+              </option>
+            ))}
+          </select>
+          <span className="toolbar-count">
+            {historyData?.summary?.entries || 0} entries · {num(historyData?.summary?.units || 0)} units added
+          </span>
+        </div>
+
+        {historyLoading ? (
+          <LoadingRows rows={4} />
+        ) : historyError ? (
+          <ErrorState message={historyError} onRetry={() => setHistoryRefresh((n) => n + 1)} />
+        ) : (historyData?.records || []).length === 0 ? (
+          <EmptyState
+            icon={<Clock size={22} />}
+            title="No stock-in history yet"
+            message="New stock additions will appear here with their entry date."
+          />
+        ) : (
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Entry date</th>
+                  <th>Item</th>
+                  <th className="num">Added</th>
+                  <th>Source</th>
+                  <th>Referer</th>
+                  <th>Added by</th>
+                  <th>Logged at</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(historyData?.records || []).map((row) => (
+                  <tr key={row.id}>
+                    <td className="muted small">{formatDate(row.entry_date)}</td>
+                    <td><strong>{row.item_name}</strong></td>
+                    <td className="num strong">{num(row.quantity)}</td>
+                    <td>
+                      <SourceBadge type={row.source_type} />
+                      {row.source_detail && <div className="muted small">{row.source_detail}</div>}
+                    </td>
+                    <td className="muted small">{row.referer || "-"}</td>
+                    <td className="muted small">{row.created_by || "-"}</td>
+                    <td className="muted small">
+                      {row.created_at
+                        ? new Date(row.created_at).toLocaleString("en-GB", {
+                            day: "2-digit",
+                            month: "short",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })
+                        : "-"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Modal>
 
       <Modal

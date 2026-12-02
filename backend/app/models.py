@@ -112,6 +112,25 @@ class StationeryItem(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class StationeryInHistory(Base):
+    """Audit entry for every stock-in addition (one row per addition)."""
+
+    __tablename__ = "stationery_in_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stationery_id: Mapped[int] = mapped_column(
+        ForeignKey("stationery_items.id"), index=True
+    )
+    entry_date: Mapped[date | None] = mapped_column(Date, default=None, index=True)
+    quantity: Mapped[float] = mapped_column(Float, default=0.0)
+    source_type: Mapped[str | None] = mapped_column(String(20), default=None)
+    source_detail: Mapped[str | None] = mapped_column(String(200), default=None)
+    referer: Mapped[str | None] = mapped_column(String(160), default=None)
+    notes: Mapped[str | None] = mapped_column(Text, default=None)
+    created_by: Mapped[str | None] = mapped_column(String(160), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class StationeryField(Base):
     """Admin-defined extra column for the stationery register."""
 

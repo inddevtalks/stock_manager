@@ -14,7 +14,14 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import StationeryField, StationeryItem, StationeryOut, User, utcnow
+from ..models import (
+    StationeryField,
+    StationeryInHistory,
+    StationeryItem,
+    StationeryOut,
+    User,
+    utcnow,
+)
 from ..schemas import StationeryBulkIn, StationeryFieldIn, StationeryIn, StationeryOutIn
 from ..security import get_current_user
 from ..serializers import iso
@@ -216,6 +223,24 @@ def out_to_dict(
         "created_by": record.created_by,
         "remaining": float(item.total_stock or 0) if item else 0.0,
         "available": float(item.total_stock or 0) if item else 0.0,
+    }
+
+
+def in_history_to_dict(
+    record: StationeryInHistory, item: StationeryItem | None = None
+) -> dict:
+    return {
+        "id": record.id,
+        "stationery_id": record.stationery_id,
+        "item_name": item.name if item else "Deleted item",
+        "entry_date": record.entry_date.isoformat() if record.entry_date else None,
+        "quantity": float(record.quantity or 0),
+        "source_type": record.source_type or "purchased",
+        "source_detail": record.source_detail,
+        "referer": record.referer,
+        "notes": record.notes,
+        "created_by": record.created_by,
+        "created_at": iso(record.created_at),
     }
 
 
@@ -470,14 +495,95 @@ def create_stationery(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    data = payload.model_dump()
+    name = _clean(data.get("name"))
+    if not name:
+        raise HTTPException(status_code=400, detail="Item name is required.")
+    incoming = float(data.get("total_stock") or 0)
+    if incoming < 0:
+        raise HTTPException(status_code=400, detail="Total stock cannot be negative.")
+
     try:
-        row = build_row(payload.model_dump())
+        rebuilt = build_row(data)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    db.add(row)
+
+    # Adding more of an item already in the register updates its balance
+    # instead of creating a second row for the same name on a different date.
+    existing = db.scalar(
+        select(StationeryItem)
+        .where(func.trim(func.lower(StationeryItem.name)) == name.lower())
+        .order_by(StationeryItem.id.asc())
+    )
+    if existing is not None:
+        row = existing
+        # Preserve the register row exactly as it is (name, dates, source,
+        # referer, custom columns) and only increase the balance. Full details
+        # of the new addition live in the history entry below.
+        row.total_stock = float(row.total_stock or 0) + incoming
+    else:
+        row = rebuilt
+        db.add(row)
+        db.flush()  # obtain the id for the history entry
+
+    db.add(
+        StationeryInHistory(
+            stationery_id=row.id,
+            entry_date=rebuilt.entry_date,
+            quantity=incoming,
+            source_type=rebuilt.source_type,
+            source_detail=rebuilt.source_detail,
+            referer=rebuilt.referer,
+            notes=rebuilt.notes,
+            created_by=user.name,
+        )
+    )
     db.commit()
     db.refresh(row)
-    return row_to_dict(row)
+    return {**row_to_dict(row), "merged": existing is not None, "added": incoming}
+
+
+@router.get("/in-history")
+def list_stationery_in_history(
+    stationery_id: int | None = None,
+    search: str | None = None,
+    limit: int = 300,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Chronological log of every stock-in addition."""
+    if limit < 1 or limit > 2000:
+        limit = 300
+    stmt = select(StationeryInHistory, StationeryItem).join(
+        StationeryItem, StationeryInHistory.stationery_id == StationeryItem.id
+    )
+    if stationery_id is not None:
+        stmt = stmt.where(StationeryInHistory.stationery_id == stationery_id)
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        stmt = stmt.where(
+            or_(
+                func.lower(StationeryItem.name).like(term),
+                func.lower(func.coalesce(StationeryInHistory.referer, "")).like(term),
+                func.lower(func.coalesce(StationeryInHistory.source_detail, "")).like(term),
+                func.lower(func.coalesce(StationeryInHistory.notes, "")).like(term),
+            )
+        )
+    rows = db.execute(
+        stmt.order_by(
+            StationeryInHistory.entry_date.desc().nullslast(),
+            StationeryInHistory.id.desc(),
+        ).limit(limit)
+    ).all()
+    records = [in_history_to_dict(entry, item) for entry, item in rows]
+    return {
+        "records": records,
+        "summary": {
+            "entries": len(records),
+            "units": sum(record["quantity"] for record in records),
+            "items": len({record["stationery_id"] for record in records}),
+        },
+    }
 
 
 @router.put("/{row_id}")
