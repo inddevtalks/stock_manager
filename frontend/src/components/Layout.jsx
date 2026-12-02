@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
+  Activity as ActivityIcon,
   ArrowDownToLine,
   ArrowUpFromLine,
   Boxes,
@@ -34,6 +35,7 @@ const ADMIN_NAV = [
     ],
   },
   { to: "/history", label: "History", icon: HistoryIcon },
+  { to: "/activity", label: "Activity", icon: ActivityIcon },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -47,6 +49,7 @@ const TITLES = {
   "/stock-in": ["Stock In", "Stationery received into inventory"],
   "/stock-out": ["Stock Out", "Stationery taken out of inventory"],
   "/history": ["History", "Who took what, and when"],
+  "/activity": ["Activity", "Everything that happened in your workspace"],
   "/settings": ["Settings", "Workspace and account"],
 };
 

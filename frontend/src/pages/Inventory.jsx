@@ -28,6 +28,7 @@ import {
   IssueBadge,
   LoadingRows,
   Modal,
+  RefreshButton,
   StockBadge,
 } from "../components/ui";
 
@@ -291,6 +292,7 @@ export default function Inventory() {
           </p>
         </div>
         <div className="head-actions">
+          <RefreshButton />
           <button className="btn btn-primary" onClick={() => openIssue()}>
             <ArrowUpFromLine size={16} /> Issue item
           </button>

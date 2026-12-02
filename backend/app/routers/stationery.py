@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from ..activity import log_action
 from ..db import get_db
 from ..models import (
     StationeryField,
@@ -540,6 +541,14 @@ def create_stationery(
     )
     db.commit()
     db.refresh(row)
+    log_action(
+        db,
+        "stock_in.add",
+        f"{user.name} added {incoming:g} of {row.name} (balance now {float(row.total_stock or 0):g})",
+        actor=user.name,
+        entity="stationery_item",
+        entity_id=row.id,
+    )
     return {**row_to_dict(row), "merged": existing is not None, "added": incoming}
 
 
@@ -611,6 +620,14 @@ def update_stationery(
     row.extra = updated.extra
     db.commit()
     db.refresh(row)
+    log_action(
+        db,
+        "stock_in.update",
+        f"{user.name} updated stock-in entry {row.name}",
+        actor=user.name,
+        entity="stationery_item",
+        entity_id=row.id,
+    )
     return row_to_dict(row)
 
 
@@ -639,8 +656,17 @@ def delete_stationery(
                 "Undo them before deleting the item."
             ),
         )
+    item_name = row.name
     db.delete(row)
     db.commit()
+    log_action(
+        db,
+        "stock_in.delete",
+        f"{user.name} deleted stock-in item {item_name}",
+        actor=user.name,
+        entity="stationery_item",
+        entity_id=row_id,
+    )
     return {"ok": True}
 
 
@@ -818,6 +844,18 @@ def create_stock_out(
     payload_records = [
         out_to_dict(record, items_map[record.stationery_id], member) for record in records
     ]
+    log_action(
+        db,
+        "stock_out.take" if is_admin else "stock_out.request",
+        f"{taken_by} {'took out' if is_admin else 'requested'} {len(records)} item(s): "
+        + ", ".join(
+            f"{items_map[r.stationery_id].name} x{float(r.quantity or 0):g}"
+            for r in records
+        ),
+        actor=user.name,
+        entity="stationery_out",
+        entity_id=records[0].id if records else None,
+    )
     return {
         "batch_id": batch_id,
         "records": payload_records,
@@ -844,6 +882,8 @@ def delete_stock_out(
                     detail="You can only cancel your own pending requests.",
                 )
 
+    was_approved = any((entry.status or "pending") == "approved" for entry in records)
+    taken_by_name = records[0].taken_by if records else ""
     restored = 0.0
     for entry in records:
         item = db.get(StationeryItem, entry.stationery_id)
@@ -852,6 +892,15 @@ def delete_stock_out(
             restored += float(entry.quantity or 0)
         db.delete(entry)
     db.commit()
+    log_action(
+        db,
+        "stock_out.undo" if was_approved else "stock_out.cancel",
+        f"{user.name} {'undid' if was_approved else 'cancelled'} {taken_by_name}'s request "
+        f"({len(records)} item(s), {restored:g} units restored)",
+        actor=user.name,
+        entity="stationery_out",
+        entity_id=record_id,
+    )
     return {"ok": True, "restored": restored, "deleted": len(records)}
 
 
@@ -904,6 +953,14 @@ def approve_stock_out(
     payload_records = [
         out_to_dict(entry, items_map.get(entry.stationery_id), member) for entry in records
     ]
+    log_action(
+        db,
+        "stock_out.approve",
+        f"{user.name} approved {len(pending)} item(s) for {records[0].taken_by}",
+        actor=user.name,
+        entity="stationery_out",
+        entity_id=record_id,
+    )
     return {"batch_id": record.batch_id, "records": payload_records, "items": payload_records}
 
 
@@ -932,6 +989,14 @@ def reject_stock_out(
         out_to_dict(entry, db.get(StationeryItem, entry.stationery_id), member)
         for entry in records
     ]
+    log_action(
+        db,
+        "stock_out.reject",
+        f"{user.name} rejected {len(pending)} item(s) for {records[0].taken_by}",
+        actor=user.name,
+        entity="stationery_out",
+        entity_id=record_id,
+    )
     return {"batch_id": record.batch_id, "records": payload_records, "items": payload_records}
 
 
@@ -962,6 +1027,13 @@ def bulk_create(
         db.add(row)
         created += 1
     db.commit()
+    log_action(
+        db,
+        "stock_in.import",
+        f"{user.name} imported {created} stock-in row(s) from a pasted table",
+        actor=user.name,
+        entity="stationery_item",
+    )
     return {"created": created, "failed": failed, "total_rows": len(payload.rows)}
 
 
@@ -1006,6 +1078,14 @@ def create_column(
     db.add(field)
     db.commit()
     db.refresh(field)
+    log_action(
+        db,
+        "column.add",
+        f"{user.name} added register column {field.label}",
+        actor=user.name,
+        entity="stationery_field",
+        entity_id=field.id,
+    )
     return field_to_dict(field)
 
 
@@ -1020,8 +1100,17 @@ def delete_column(
     field = db.get(StationeryField, field_id)
     if field is None:
         raise HTTPException(status_code=404, detail="Column not found.")
+    field_label = field.label
     db.delete(field)
     db.commit()
+    log_action(
+        db,
+        "column.delete",
+        f"{user.name} removed register column {field_label}",
+        actor=user.name,
+        entity="stationery_field",
+        entity_id=field_id,
+    )
     return {"ok": True}
 
 
@@ -1111,4 +1200,11 @@ async def import_file(
         created += 1
 
     db.commit()
+    log_action(
+        db,
+        "stock_in.import",
+        f"{user.name} imported {created} stock-in row(s) from {file.filename or 'a file'}",
+        actor=user.name,
+        entity="stationery_item",
+    )
     return {"created": created, "failed": failed, "total_rows": len(rows)}

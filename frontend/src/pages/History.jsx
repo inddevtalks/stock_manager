@@ -14,7 +14,7 @@ import { api } from "../lib/api";
 import { useFetch } from "../lib/useFetch";
 import { useToast } from "../context/ToastContext";
 import { csvEscape, initials, num } from "../lib/format";
-import { EmptyState, ErrorState, LoadingRows } from "../components/ui";
+import { EmptyState, ErrorState, LoadingRows, RefreshButton } from "../components/ui";
 
 function groupRecords(records) {
   const map = new Map();
@@ -172,6 +172,7 @@ export default function History() {
           </p>
         </div>
         <div className="head-actions">
+          <RefreshButton />
           <Link to="/stock-out" className="btn btn-primary">
             <ArrowUpFromLine size={16} /> Open Stock Out
           </Link>

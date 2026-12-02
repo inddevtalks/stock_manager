@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..activity import log_action
 from ..db import get_db
 from ..models import Issue, User
 from ..schemas import LoginIn, PasswordChange, ProfileUpdate, RegisterIn
@@ -44,10 +45,19 @@ def update_me(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    actor_name = user.name
     if payload.name:
         user.name = payload.name.strip()
     db.commit()
     db.refresh(user)
+    log_action(
+        db,
+        "profile.update",
+        f"{actor_name} updated their name to {user.name}",
+        actor=actor_name,
+        entity="user",
+        entity_id=user.id,
+    )
     return user_to_dict(user)
 
 
@@ -61,6 +71,14 @@ def change_password(
         raise HTTPException(status_code=400, detail="Current password is incorrect.")
     user.password_hash = hash_password(payload.new_password)
     db.commit()
+    log_action(
+        db,
+        "password.change",
+        f"{user.name} changed their password",
+        actor=user.name,
+        entity="user",
+        entity_id=user.id,
+    )
     return {"ok": True}
 
 

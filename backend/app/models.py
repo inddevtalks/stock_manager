@@ -112,6 +112,20 @@ class StationeryItem(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class ActivityLog(Base):
+    """Global audit trail of actions performed in the workspace."""
+
+    __tablename__ = "activity_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    action: Mapped[str] = mapped_column(String(60), index=True)
+    entity: Mapped[str | None] = mapped_column(String(60), default=None)
+    entity_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    summary: Mapped[str | None] = mapped_column(String(300), default=None)
+    actor: Mapped[str | None] = mapped_column(String(160), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
 class StationeryInHistory(Base):
     """Audit entry for every stock-in addition (one row per addition)."""
 

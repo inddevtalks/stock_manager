@@ -1,6 +1,19 @@
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Boxes, X } from "lucide-react";
+import { AlertTriangle, Boxes, RefreshCw, X } from "lucide-react";
+
+export function RefreshButton() {
+  return (
+    <button
+      type="button"
+      className="btn btn-outline btn-sm"
+      title="Refresh data on this page"
+      onClick={() => window.dispatchEvent(new Event("sm:refresh"))}
+    >
+      <RefreshCw size={15} /> Refresh
+    </button>
+  );
+}
 
 export function Logo({ size = 40 }) {
   return (

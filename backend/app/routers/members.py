@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from ..activity import log_action
 from ..db import get_db
 from ..models import User
 from ..schemas import MemberIn
@@ -71,6 +72,14 @@ def create_member(
     db.add(member)
     db.commit()
     db.refresh(member)
+    log_action(
+        db,
+        "member.add",
+        f"{user.name} added member {name} ({role})",
+        actor=user.name,
+        entity="user",
+        entity_id=member.id,
+    )
     return user_to_dict(member)
 
 
@@ -88,9 +97,18 @@ def delete_member(
     if member is None:
         raise HTTPException(status_code=404, detail="Member not found.")
     from ..models import StationeryOut
+    member_name = member.name
     db.query(StationeryOut).filter(StationeryOut.member_id == member_id).update(
         {StationeryOut.member_id: None}, synchronize_session=False
     )
     db.delete(member)
     db.commit()
+    log_action(
+        db,
+        "member.delete",
+        f"{user.name} removed member {member_name}",
+        actor=user.name,
+        entity="user",
+        entity_id=member_id,
+    )
     return {"ok": True}

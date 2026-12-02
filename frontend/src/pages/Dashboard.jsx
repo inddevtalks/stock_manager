@@ -21,7 +21,7 @@ import { useFetch } from "../lib/useFetch";
 import { useAuth } from "../context/AuthContext";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { compactMoney, dateShort, daysUntil, initials, money, num, timeAgo } from "../lib/format";
-import { EmptyState, ErrorState, IssueBadge, StockBadge, LoadingRows } from "../components/ui";
+import { EmptyState, ErrorState, IssueBadge, StockBadge, LoadingRows, RefreshButton } from "../components/ui";
 
 function greeting() {
   const hour = new Date().getHours();
@@ -111,6 +111,7 @@ export default function Dashboard() {
           <p className="page-sub">Here is the latest snapshot of your stock, stationery and pending items.</p>
         </div>
         <div className="head-actions">
+          <RefreshButton />
           <button className="btn btn-outline" onClick={() => navigate("/stock-in")}>
             <PackagePlus size={16} /> Add stock
           </button>

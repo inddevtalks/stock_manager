@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
+from ..activity import log_action
 from ..db import get_db
 from ..models import Setting, User
 from ..schemas import SettingsUpdate
@@ -46,4 +47,12 @@ def update_settings(
     settings.currency_symbol = payload.currency_symbol.strip()
     db.commit()
     db.refresh(settings)
+    log_action(
+        db,
+        "settings.update",
+        f"{_.name} updated workspace settings to {settings.company_name}",
+        actor=_.name,
+        entity="setting",
+        entity_id=1,
+    )
     return settings_to_dict(settings)

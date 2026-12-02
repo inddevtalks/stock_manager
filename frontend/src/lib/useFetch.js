@@ -49,5 +49,13 @@ export function useFetch(fetcher, deps = [], initial = null) {
     load();
   }, [load]);
 
+  // Any page's Refresh button (and post-save refresh events) reload this data
+  // in place — no hard refresh or cache clearing needed.
+  useEffect(() => {
+    const refresh = () => load();
+    window.addEventListener("sm:refresh", refresh);
+    return () => window.removeEventListener("sm:refresh", refresh);
+  }, [load]);
+
   return { data, loading, error, reload: load, setData };
 }

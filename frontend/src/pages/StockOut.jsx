@@ -24,6 +24,7 @@ import {
   ErrorState,
   LoadingRows,
   Modal,
+  RefreshButton,
 } from "../components/ui";
 
 const SORTS = [
@@ -428,6 +429,7 @@ export default function StockOut() {
           </p>
         </div>
         <div className="head-actions">
+          <RefreshButton />
           {isAdmin && (
             <Link to="/stock-in" className="btn btn-outline">
               <ArrowDownToLine size={16} /> Stock in

@@ -7,7 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import { useToast } from "../context/ToastContext";
 import { useWorkspace } from "../context/WorkspaceContext";
 import { initials } from "../lib/format";
-import { EmptyState, ErrorState } from "../components/ui";
+import { EmptyState, ErrorState, RefreshButton } from "../components/ui";
 
 const CURRENCIES = [
   { code: "INR", symbol: "₹" },
@@ -171,6 +171,9 @@ export default function Settings() {
           </span>
           <h1 className="page-title">Settings</h1>
           <p className="page-sub">Manage your profile and security.</p>
+        </div>
+        <div className="head-actions">
+          <RefreshButton />
         </div>
       </div>
 

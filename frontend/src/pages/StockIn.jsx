@@ -27,6 +27,7 @@ import {
   ErrorState,
   LoadingRows,
   Modal,
+  RefreshButton,
   StockBadge,
 } from "../components/ui";
 
@@ -674,6 +675,7 @@ export default function StockIn() {
           </p>
         </div>
         <div className="head-actions">
+          <RefreshButton />
           <Link to="/stock-out" className="btn btn-outline">
             <ArrowUpFromLine size={16} /> Stock out
           </Link>
