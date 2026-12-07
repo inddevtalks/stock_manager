@@ -9,6 +9,7 @@ import StockIn from "./pages/StockIn";
 import StockOut from "./pages/StockOut";
 import History from "./pages/History";
 import Activity from "./pages/Activity";
+import Suggestions from "./pages/Suggestions";
 import Settings from "./pages/Settings";
 import { Logo } from "./components/ui";
 
@@ -86,6 +87,7 @@ export default function App() {
         <Route path="stock-out" element={<StockOut />} />
         <Route path="history" element={<AdminRoute><History /></AdminRoute>} />
         <Route path="activity" element={<AdminRoute><Activity /></AdminRoute>} />
+        <Route path="suggestions" element={<AdminRoute><Suggestions /></AdminRoute>} />
         <Route path="stationery" element={<Navigate to="/stock-in" replace />} />
         <Route path="settings" element={<AdminRoute><Settings /></AdminRoute>} />
 

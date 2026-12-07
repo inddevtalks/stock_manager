@@ -109,6 +109,10 @@ async function requestForm(path, formData) {
 export const api = {
   // auth
   activity: (query = "") => request(`/api/activity${query}`),
+  suggestions: (query = "") => request(`/api/suggestions${query}`),
+  createSuggestion: (payload) => request("/api/suggestions", { method: "POST", body: payload }),
+  updateSuggestionStatus: (id, payload) =>
+    request(`/api/suggestions/${id}/status`, { method: "PUT", body: payload }),
   login: (payload) => request("/api/auth/login", { method: "POST", body: payload, auth: false }),
   register: (payload) => request("/api/auth/register", { method: "POST", body: payload, auth: false }),
   me: () => request("/api/auth/me"),

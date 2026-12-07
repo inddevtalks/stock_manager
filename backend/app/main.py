@@ -9,7 +9,16 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text, inspect
 
 from .db import Base, engine
-from .routers import auth, dashboard, issues, items, members, settings, stationery
+from .routers import (
+    auth,
+    dashboard,
+    issues,
+    items,
+    members,
+    settings,
+    stationery,
+    suggestions,
+)
 from .activity import router as activity_router
 from .seed import seed
 
@@ -105,6 +114,7 @@ app.include_router(settings.router)
 app.include_router(members.router)
 app.include_router(stationery.router)
 app.include_router(activity_router)
+app.include_router(suggestions.router)
 
 
 @app.get("/api/health", tags=["system"])

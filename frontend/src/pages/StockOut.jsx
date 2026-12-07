@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  MessageSquare,
   PackageMinus,
   Plus,
   Search,
@@ -120,6 +121,27 @@ export default function StockOut() {
   const [busy, setBusy] = useState(false);
   const [undoTarget, setUndoTarget] = useState(null);
   const itemSearchRef = useRef(null);
+  const [suggestionOpen, setSuggestionOpen] = useState(false);
+  const [suggestionText, setSuggestionText] = useState("");
+  const [suggestionBusy, setSuggestionBusy] = useState(false);
+  const [suggestionError, setSuggestionError] = useState("");
+  const { data: suggestionsData, reload: reloadSuggestions } = useFetch(
+    () => api.suggestions(""),
+    []
+  );
+  const mySuggestions = suggestionsData?.records || [];
+
+  function suggestionBadge(status) {
+    const cls =
+      status === "implemented"
+        ? "badge-in"
+        : status === "rejected"
+        ? "badge-out"
+        : status === "reviewed"
+        ? "badge-neutral"
+        : "badge-pending";
+    return <span className={`badge ${cls} no-dot`}>{status || "pending"}</span>;
+  }
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(searchInput.trim()), 300);
@@ -193,6 +215,28 @@ export default function StockOut() {
         String(item.category || "").toLowerCase().includes(term)
     );
   }, [items, itemSearch]);
+
+  async function submitSuggestion(event) {
+    event.preventDefault();
+    setSuggestionError("");
+    if (!suggestionText.trim()) {
+      setSuggestionError("Write your suggestion first.");
+      return;
+    }
+    setSuggestionBusy(true);
+    try {
+      await api.createSuggestion({ message: suggestionText.trim() });
+      toast.success("Suggestion sent", "An admin can now review it. Track its status below.");
+      setSuggestionOpen(false);
+      setSuggestionText("");
+      reloadSuggestions();
+      window.dispatchEvent(new Event("sm:refresh"));
+    } catch (err) {
+      setSuggestionError(err.message);
+    } finally {
+      setSuggestionBusy(false);
+    }
+  }
 
   function openCreate() {
     setForm(emptyForm());
@@ -430,6 +474,9 @@ export default function StockOut() {
         </div>
         <div className="head-actions">
           <RefreshButton />
+          <button className="btn btn-outline" onClick={() => setSuggestionOpen(true)}>
+            <MessageSquare size={16} /> Suggestion
+          </button>
           {isAdmin && (
             <Link to="/stock-in" className="btn btn-outline">
               <ArrowDownToLine size={16} /> Stock in
@@ -466,6 +513,40 @@ export default function StockOut() {
           </div>
         </div>
       )}
+
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card-head">
+          <div>
+            <div className="card-title">My suggestions</div>
+            <div className="card-sub">
+              Share ideas or requests for the NGO workspace and track their status here.
+            </div>
+          </div>
+          <button className="btn btn-outline btn-sm" onClick={() => setSuggestionOpen(true)}>
+            <Plus size={14} /> Add suggestion
+          </button>
+        </div>
+        {mySuggestions.length === 0 ? (
+          <div className="muted small" style={{ padding: 14 }}>
+            No suggestions yet. Use “Add suggestion” to send one to the admin.
+          </div>
+        ) : (
+          <div className="suggestion-list">
+            {mySuggestions.slice(0, 5).map((row) => (
+              <div className="suggestion-row" key={row.id}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <strong>{row.message}</strong>
+                  <span className="muted small">{dateTime(row.created_at)}</span>
+                  {row.admin_note && (
+                    <div className="muted small">Admin note: {row.admin_note}</div>
+                  )}
+                </div>
+                {suggestionBadge(row.status)}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
 
       <div className="mini-stats five">
         <div className="mini-stat">
@@ -971,6 +1052,39 @@ export default function StockOut() {
             />
           </div>
           {formError && <div className="form-error span-2">{formError}</div>}
+        </form>
+      </Modal>
+
+      <Modal
+        open={suggestionOpen}
+        onClose={() => setSuggestionOpen(false)}
+        title="Add a suggestion"
+        subtitle="Tell us what the NGO workspace needs. Only admins can review and reply."
+        footer={
+          <>
+            <button className="btn btn-outline" onClick={() => setSuggestionOpen(false)} disabled={suggestionBusy}>
+              Cancel
+            </button>
+            <button className="btn btn-primary" type="submit" form="suggestion-form" disabled={suggestionBusy}>
+              {suggestionBusy ? "Sending..." : "Send suggestion"}
+            </button>
+          </>
+        }
+      >
+        <form id="suggestion-form" className="form-grid" onSubmit={submitSuggestion}>
+          <div className="field span-2">
+            <label htmlFor="suggestion-message">Your suggestion *</label>
+            <textarea
+              id="suggestion-message"
+              className="textarea"
+              rows={5}
+              placeholder="What would you like us to do or improve?"
+              value={suggestionText}
+              onChange={(event) => setSuggestionText(event.target.value)}
+              autoFocus
+            />
+          </div>
+          {suggestionError && <div className="form-error span-2">{suggestionError}</div>}
         </form>
       </Modal>
 

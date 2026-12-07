@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Settings,
   Sparkles,
   X,
@@ -36,6 +37,7 @@ const ADMIN_NAV = [
   },
   { to: "/history", label: "History", icon: HistoryIcon },
   { to: "/activity", label: "Activity", icon: ActivityIcon },
+  { to: "/suggestions", label: "Suggestions", icon: MessageSquare },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -50,6 +52,7 @@ const TITLES = {
   "/stock-out": ["Stock Out", "Stationery taken out of inventory"],
   "/history": ["History", "Who took what, and when"],
   "/activity": ["Activity", "Everything that happened in your workspace"],
+  "/suggestions": ["Suggestions", "Team feedback for the NGO workspace"],
   "/settings": ["Settings", "Workspace and account"],
 };
 

@@ -33,6 +33,8 @@ const ACTION_LABELS = {
   "password.change": "Password changed",
   "column.add": "Column added",
   "column.delete": "Column removed",
+  "suggestion.add": "Suggestion added",
+  "suggestion.status": "Suggestion reviewed",
 };
 
 function labelFor(action) {

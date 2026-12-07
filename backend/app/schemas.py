@@ -182,6 +182,15 @@ class StationeryOutIn(BaseModel):
     note: str | None = None
     taken_at: str | None = None
 
+class SuggestionIn(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class SuggestionStatusIn(BaseModel):
+    status: str
+    admin_note: str | None = Field(default=None, max_length=2000)
+
+
 class MemberIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: str = Field(min_length=3, max_length=180)
