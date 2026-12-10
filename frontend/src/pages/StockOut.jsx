@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Clock,
   Download,
+  Eye,
   MessageSquare,
   PackageMinus,
   Plus,
@@ -120,6 +121,7 @@ export default function StockOut() {
   const [formError, setFormError] = useState("");
   const [busy, setBusy] = useState(false);
   const [undoTarget, setUndoTarget] = useState(null);
+  const [detailGroup, setDetailGroup] = useState(null);
   const itemSearchRef = useRef(null);
   const [suggestionOpen, setSuggestionOpen] = useState(false);
   const [suggestionText, setSuggestionText] = useState("");
@@ -716,9 +718,23 @@ export default function StockOut() {
                         <strong>{group.taken_by}</strong>
                       </td>
                       <td className="muted small">{group.department || "—"}</td>
-                      <td className="muted small">{group.purpose || "—"}</td>
+                      <td className="muted small">
+                        {group.purpose || "—"}
+                        {group.note && (
+                          <span className="cell-sub truncate-note" title={group.note}>
+                            {group.note}
+                          </span>
+                        )}
+                      </td>
                       <td className="muted small">{formatDate(group.taken_at)}</td>
                       <td className="actions">
+                        <button
+                          className="btn-icon"
+                          title="View full details"
+                          onClick={() => setDetailGroup(group)}
+                        >
+                          <Eye size={15} />
+                        </button>
                         {isAdmin && group.status === "pending" && (
                           <>
                             <button
@@ -784,6 +800,11 @@ export default function StockOut() {
                       {group.purpose}
                     </div>
                   )}
+                  {group.note && (
+                    <div className="muted small" style={{ margin: "10px 0" }}>
+                      Note: {group.note}
+                    </div>
+                  )}
 
                   <div className="item-card-stats">
                     <div>
@@ -801,6 +822,9 @@ export default function StockOut() {
                   </div>
 
                   <div className="item-card-actions">
+                    <button className="btn btn-outline btn-sm" onClick={() => setDetailGroup(group)}>
+                      <Eye size={14} /> Details
+                    </button>
                     {isAdmin && group.status === "pending" && (
                       <>
                         <button className="btn btn-primary btn-sm" onClick={() => handleApprove(group)}>
@@ -1053,6 +1077,74 @@ export default function StockOut() {
           </div>
           {formError && <div className="form-error span-2">{formError}</div>}
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(detailGroup)}
+        onClose={() => setDetailGroup(null)}
+        title="Stock-out details"
+        subtitle={
+          detailGroup
+            ? `${detailGroup.lines.length} item(s) · ${detailGroup.status}`
+            : ""
+        }
+        wide
+        footer={
+          <button className="btn btn-outline" onClick={() => setDetailGroup(null)}>
+            Close
+          </button>
+        }
+      >
+        {detailGroup && (
+          <div className="detail-grid">
+            <div className="detail-row">
+              <span>Taken by</span><strong>{detailGroup.taken_by}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Member</span><strong>{detailGroup.member_name || "—"}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Department</span><strong>{detailGroup.department || "—"}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Purpose</span><strong>{detailGroup.purpose || "—"}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Date &amp; time</span><strong>{dateTime(detailGroup.taken_at)}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Status</span><StatusBadge status={detailGroup.status} />
+            </div>
+            <div className="detail-row">
+              <span>Raised by</span><strong>{detailGroup.created_by || "—"}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Approved by</span><strong>{detailGroup.approved_by || "—"}</strong>
+            </div>
+            <div className="detail-row">
+              <span>Approved at</span>
+              <strong>{detailGroup.approved_at ? dateTime(detailGroup.approved_at) : "—"}</strong>
+            </div>
+            <div className="detail-row span-2">
+              <span>Note</span>
+              <strong style={{ whiteSpace: "pre-wrap" }}>{detailGroup.note || "—"}</strong>
+            </div>
+            <div className="detail-lines span-2">
+              <div className="detail-label">Items</div>
+              {detailGroup.lines.map((line) => (
+                <div className="detail-line" key={line.id}>
+                  <span className="item-glyph">{initials(line.item_name)}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong>{line.item_name}</strong>
+                    <span className="muted small">{line.item_category}</span>
+                  </div>
+                  <span className="num strong">×{num(line.quantity)}</span>
+                  <span className="muted small">{num(line.remaining)} left in stock</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Modal>
 
       <Modal
